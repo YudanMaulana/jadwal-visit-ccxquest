@@ -1,21 +1,48 @@
 import { doc, getDoc, setDoc, deleteDoc, collection, getDocs } from "firebase/firestore";
 import { db, isFirebaseConfigured } from "../config/firebase";
-import { APP_SETTINGS } from "../config/settings";
+import { APP_SETTINGS, getDefaultBatches } from "../config/settings";
+
+/**
+ * Checks whether a YYYY-MM-DD date string falls between today (inclusive)
+ * and N years ahead (default: 2 years, inclusive).
+ *
+ * @param {string} dateString - Format 'YYYY-MM-DD'
+ * @returns {boolean}
+ */
+export function isWithinDefaultWindow(dateString) {
+  if (!dateString) return false;
+  const [year, month, day] = dateString.split("-").map(Number);
+  if (!year || !month || !day) return false;
+
+  const targetDate = new Date(year, month - 1, day);
+  targetDate.setHours(0, 0, 0, 0);
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const yearsAhead = APP_SETTINGS.defaultYearsAhead || 2;
+  const maxDate = new Date(today.getFullYear() + yearsAhead, today.getMonth(), today.getDate());
+  maxDate.setHours(0, 0, 0, 0);
+
+  return targetDate >= today && targetDate <= maxDate;
+}
 
 /**
  * Fetches the schedule for a specific date (format: YYYY-MM-DD).
  * If Firestore is not connected or the document does not exist,
- * it returns the default schedules.
+ * it returns the default available schedules for dates within 2 years ahead.
  * 
  * @param {string} dateString - Format 'YYYY-MM-DD'
  * @returns {Promise<{batches: Array, whatsappNumber: string, whatsappDisplay: string}>}
  */
 export async function getScheduleByDate(dateString) {
-  // If Firestore is not configured, return empty (no schedule set)
+  const fallbackBatches = isWithinDefaultWindow(dateString) ? getDefaultBatches() : [];
+
+  // If Firestore is not configured, return default schedule within 2-year window
   if (!isFirebaseConfigured || !db) {
-    console.log(`[Demo Mode] Firebase not configured, no schedule for: ${dateString}`);
+    console.log(`[Demo Mode] Firebase not configured, using default schedule for: ${dateString}`);
     return {
-      batches: [],
+      batches: fallbackBatches,
       whatsappNumber: APP_SETTINGS.whatsappNumber,
       whatsappDisplay: APP_SETTINGS.whatsappDisplay
     };
@@ -30,15 +57,15 @@ export async function getScheduleByDate(dateString) {
       console.log(`[Firestore] Loaded schedule for: ${dateString}`, data);
       
       return {
-        batches: data.batches || [],
+        batches: (data.batches && data.batches.length > 0) ? data.batches : fallbackBatches,
         whatsappNumber: data.whatsappNumber || APP_SETTINGS.whatsappNumber,
         whatsappDisplay: data.whatsappDisplay || APP_SETTINGS.whatsappDisplay
       };
     } else {
-      // No document → admin hasn't set up this date yet
-      console.log(`[Firestore] No schedule found for: ${dateString}. Showing empty.`);
+      // No document → automatically available (green) if within 2 years ahead
+      console.log(`[Firestore] No custom schedule for: ${dateString}. Using default 2-year window.`);
       return {
-        batches: [],
+        batches: fallbackBatches,
         whatsappNumber: APP_SETTINGS.whatsappNumber,
         whatsappDisplay: APP_SETTINGS.whatsappDisplay
       };
@@ -46,7 +73,7 @@ export async function getScheduleByDate(dateString) {
   } catch (error) {
     console.error(`Error fetching schedule for ${dateString} from Firestore:`, error);
     return {
-      batches: [],
+      batches: fallbackBatches,
       whatsappNumber: APP_SETTINGS.whatsappNumber,
       whatsappDisplay: APP_SETTINGS.whatsappDisplay
     };

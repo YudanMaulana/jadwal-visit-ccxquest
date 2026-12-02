@@ -3,10 +3,11 @@ import {
   getScheduleByDate, 
   saveScheduleByDate,
   getAllSchedules,
-  deleteScheduleByDate
+  deleteScheduleByDate,
+  isWithinDefaultWindow
 } from './services/scheduleService';
 import { isFirebaseConfigured } from './config/firebase';
-import { APP_SETTINGS } from './config/settings';
+import { APP_SETTINGS, getDefaultBatches } from './config/settings';
 import { 
   Calendar, 
   Settings, 
@@ -104,14 +105,8 @@ function App() {
   };
 
   // Fetch schedule on date change
-  // Default 5-batch template for admin when no Firestore data exists for a date
-  const getDefaultAdminBatches = () => [
-    { id: 1, batch: 'Batch 1', time: '08:45', status: 'tersedia', quota: null },
-    { id: 2, batch: 'Batch 2', time: '09:45', status: 'tersedia', quota: null },
-    { id: 3, batch: 'Batch 3', time: '12:45', status: 'tersedia', quota: null },
-    { id: 4, batch: 'Batch 4', time: '13:45', status: 'tersedia', quota: null },
-    { id: 5, batch: 'Batch 5', time: '14:45', status: 'tersedia', quota: null },
-  ];
+  // Default 5-batch template when no Firestore data exists for a date
+  const getDefaultAdminBatches = getDefaultBatches;
 
   const fetchSchedule = async (dateStr) => {
     setIsLoading(true);
@@ -255,7 +250,14 @@ Jumlah Visitor: `;
         // Refresh local data and map indicators
         setBatches(validatedBatches);
         setAdminBatches(validatedBatches);
-        await fetchSchedulesMap();
+        if (result.mocked) {
+          setAllSchedules(prev => ({
+            ...prev,
+            [selectedDate]: { batches: validatedBatches }
+          }));
+        } else {
+          await fetchSchedulesMap();
+        }
       } else {
         setAdminMessage({ type: 'error', text: 'Gagal menyimpan ke Firestore: ' + result.error?.message });
       }
@@ -286,7 +288,15 @@ Jumlah Visitor: `;
         
         // Refresh local details and schedules map
         await fetchSchedule(selectedDate);
-        await fetchSchedulesMap();
+        if (result.mocked) {
+          setAllSchedules(prev => {
+            const next = { ...prev };
+            delete next[selectedDate];
+            return next;
+          });
+        } else {
+          await fetchSchedulesMap();
+        }
       } else {
         setAdminMessage({ type: 'error', text: 'Gagal mereset jadwal: ' + result.error?.message });
       }
@@ -338,17 +348,21 @@ Jumlah Visitor: `;
       const isSelected = dateStr === selectedDate;
       const isToday = dateStr === todayStr;
 
-      // Check visit status in allSchedules
+      // Check visit status in allSchedules (default available/green for 2 years ahead)
       const schedule = allSchedules[dateStr];
-      const hasVisitData = !!schedule;
+      const inDefaultWindow = !isPast && isWithinDefaultWindow(dateStr);
+      const effectiveBatches = (schedule && schedule.batches && schedule.batches.length > 0)
+        ? schedule.batches
+        : (inDefaultWindow ? getDefaultBatches() : null);
+      const hasVisitData = !!effectiveBatches;
       let isFull = false;
       let isLimited = false;
-      if (hasVisitData && schedule.batches) {
-        isFull = schedule.batches.every(b =>
+      if (hasVisitData) {
+        isFull = effectiveBatches.every(b =>
           b.status === 'penuh' || (b.status === 'tersedia_quota' && (parseInt(b.quota) || 0) >= 54)
         );
         if (!isFull) {
-          const totalRemaining = schedule.batches.reduce((sum, b) => {
+          const totalRemaining = effectiveBatches.reduce((sum, b) => {
             if (b.status === 'penuh') return sum;
             if (b.status === 'tersedia_quota') return sum + Math.max(0, 54 - (parseInt(b.quota) || 0));
             return sum + 54; // 'tersedia'
